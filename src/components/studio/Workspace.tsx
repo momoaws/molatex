@@ -29,6 +29,9 @@ import {
 } from "@/services/gemini";
 import { toBibTex, type LiteratureResult } from "@/services/citations";
 import { importProject, exportProject, deliverFile } from "@/services/project";
+
+const WORKSPACE_STORAGE_KEY = "latex-studio-workspace";
+
 const exampleDiff: ProposedDiff = {
   file: "main.tex",
   title: "Einleitung präzisieren",
@@ -37,6 +40,7 @@ const exampleDiff: ProposedDiff = {
   reason:
     "Ein konkreterer Einstieg verbindet den wissenschaftlichen Kontext mit deiner Forschungsfrage. Dies ist ein Beispielvorschlag, keine KI-generierte Antwort.",
 };
+
 export default function Workspace() {
   const [files, setFiles] = useState<Record<string, string>>({ ...starterFiles });
   const [active, setActive] = useState("main.tex");
@@ -67,6 +71,8 @@ export default function Workspace() {
   const pendingJump = useRef<OutlineItem | null>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
+
+  // Hydrate layout + full workspace state from localStorage
   useEffect(() => {
     try {
       const value = localStorage.getItem("latex-studio-layout");
@@ -80,12 +86,42 @@ export default function Workspace() {
         setSwapped(Boolean(settings.swapped));
         setSidebar(settings.sidebar !== false);
       }
+
+      const savedWorkspace = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+      if (savedWorkspace) {
+        const parsed = JSON.parse(savedWorkspace) as {
+          files?: Record<string, string>;
+          active?: string;
+          title?: string;
+          messages?: Message[];
+          mode?: string;
+        };
+        if (parsed.files && Object.keys(parsed.files).length > 0) {
+          setFiles(parsed.files);
+          filesRef.current = parsed.files;
+          setCompiled(compileProject(parsed.files));
+          if (parsed.active && parsed.files[parsed.active] !== undefined) {
+            setActive(parsed.active);
+          }
+        }
+        if (typeof parsed.title === "string" && parsed.title.trim()) {
+          setTitle(parsed.title);
+        }
+        if (Array.isArray(parsed.messages)) {
+          setMessages(parsed.messages);
+        }
+        if (typeof parsed.mode === "string" && parsed.mode) {
+          setMode(parsed.mode);
+        }
+      }
     } catch {
       /* Storage can be unavailable in private Safari. */
     }
     setHydrated(true);
     return () => abort.current?.abort();
   }, []);
+
+  // Persist layout settings
   useEffect(() => {
     if (hydrated) {
       try {
@@ -95,10 +131,38 @@ export default function Workspace() {
       }
     }
   }, [dock, swapped, sidebar, hydrated]);
+
+  // Persist files, active file, title, mode & chat history (debounced 300ms)
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          WORKSPACE_STORAGE_KEY,
+          JSON.stringify({ files, active, title, messages, mode }),
+        );
+      } catch {
+        /* Ignore quota or private-mode errors. */
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [files, active, title, messages, mode, hydrated]);
+
+  // Auto-compile live preview on edit (debounced 400ms)
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      setCompiled(compileProject(files));
+      setDirty(false);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [files, hydrated]);
+
   const compile = useCallback(() => {
     setCompiled(compileProject(filesRef.current));
     setDirty(false);
   }, []);
+
   useEffect(() => {
     const media = window.matchMedia("(max-width: 899px)");
     const sync = () => setCompact(media.matches);
@@ -106,6 +170,7 @@ export default function Workspace() {
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
   }, []);
+
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -117,11 +182,14 @@ export default function Workspace() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   }, [compile]);
+
   const outline = useMemo(() => parseOutline(files), [files]);
+
   const updateFiles = (next: Record<string, string>) => {
     setFiles(next);
     setDirty(true);
   };
+
   const onFile = (name: string) => {
     setActive(name);
     setContext([
@@ -133,6 +201,7 @@ export default function Workspace() {
     setSelected("");
     setMobileTab("Editor & KI");
   };
+
   const jumpTo = (item: OutlineItem) => {
     onFile(item.file);
     const go = () => {
@@ -145,6 +214,7 @@ export default function Workspace() {
     if (active === item.file) go();
     else pendingJump.current = item;
   };
+
   const onView = (view: EditorView) => {
     editor.current = view;
     if (pendingJump.current) {
@@ -155,6 +225,7 @@ export default function Workspace() {
       view.focus();
     }
   };
+
   const apply = (diff: ProposedDiff): boolean => {
     try {
       const next = applyDiff(filesRef.current, diff);
@@ -170,6 +241,7 @@ export default function Workspace() {
       return false;
     }
   };
+
   const openLiterature = (query: string) => {
     setLiteratureQuery(query);
     setSidebarTab("Literatur");
@@ -177,6 +249,7 @@ export default function Workspace() {
     setMobileTab("Dateien");
     setDialog(null);
   };
+
   const send = async (text: string, image: ImageInput | null) => {
     if (busy) return;
     if (!apiKey || !model) {
@@ -224,6 +297,7 @@ export default function Workspace() {
       abort.current = null;
     }
   };
+
   const exportZip = async () => {
     try {
       const blob = await exportProject(files, messages);
@@ -232,6 +306,7 @@ export default function Workspace() {
       toast.error("Export fehlgeschlagen. Bitte erneut versuchen.");
     }
   };
+
   const addCitation = (item: LiteratureResult) => {
     const { key, entry } = toBibTex(item, files["references.bib"] ?? "");
     const next: Record<string, string> = {
@@ -250,10 +325,12 @@ export default function Workspace() {
     updateFiles(next);
     toast.success(`Quelle ${key} eingefügt`);
   };
+
   const tool = (value: string) => {
     if (value === "import") importInput.current?.click();
     else setDialog(value);
   };
+
   const editorPane = (
     <EditorPane
       key={active}
@@ -279,6 +356,7 @@ export default function Workspace() {
       dirty={dirty}
     />
   );
+
   const chatPane = (
     <ChatPane
       files={files}
@@ -303,6 +381,7 @@ export default function Workspace() {
       selection={chatSelection}
     />
   );
+
   const previewPane = (
     <PreviewPane
       document={compiled}
@@ -317,6 +396,7 @@ export default function Workspace() {
       }}
     />
   );
+
   const centerPane = (
     <div className="center-column">
       {chatOpen && dock === "bottom" ? (
@@ -344,6 +424,7 @@ export default function Workspace() {
       )}
     </div>
   );
+
   const sidebarPane = (
     <Sidebar
       key={literatureQuery}
@@ -368,6 +449,7 @@ export default function Workspace() {
       literatureQuery={literatureQuery}
     />
   );
+
   const workspacePanels = (
     <ResizablePanelGroup orientation="horizontal" resizeTargetMinimumSize={{ coarse: 24, fine: 8 }}>
       {swapped ? (
@@ -401,6 +483,7 @@ export default function Workspace() {
       )}
     </ResizablePanelGroup>
   );
+
   return (
     <div className="studio-app" data-testid={hydrated ? "studio-ready" : "studio-loading"}>
       <MathFonts />
@@ -419,7 +502,7 @@ export default function Workspace() {
         <div className="header-actions">
           <span className="session-note">
             <CloudOff size={13} />
-            Sitzungsprojekt
+            Lokal gespeichert
           </span>
           <button className="privacy-button" onClick={() => setDialog("settings")}>
             <ShieldCheck size={13} />
