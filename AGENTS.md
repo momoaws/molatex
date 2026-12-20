@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Studio architecture
+- Keep the TanStack Start route at `/` and compose the IDE from `src/components/studio`; the supported stack retains Vite and React without replacing the router.
+- Keep browser-MVP compilation, citation validation, Gemini BYOK streaming and project portability in independent `src/services` modules so a future compiler can replace the rendering implementation.
+- Project text and visitor-provided Gemini keys are session-only; only layout preferences use localStorage. ZIP export provides explicit portability without implying durable or collaborative storage.
